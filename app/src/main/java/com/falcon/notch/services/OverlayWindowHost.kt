@@ -2,6 +2,7 @@ package com.falcon.notch.services
 
 import android.annotation.SuppressLint
 import android.app.ActivityOptions
+import android.app.Dialog
 import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.RemoteInput
@@ -10,7 +11,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
@@ -31,6 +35,8 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -64,14 +70,17 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import java.util.function.Consumer
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Dual-Window Liquid Glass Overlay Host & SystemActionBridge:
- * - Window 1 (compactContainer): ALWAYS stays at compact pill size (anchored to camera hole).
- * - Window 2 (expandedContainer): ALWAYS stays at fixed centered card width (View.GONE when closed).
- * Because NEITHER window ever resizes between 380dp and 160dp, Android's SurfaceFlinger NEVER triggers
- * a move/resize `window_animation` leash — completely eliminating any leftward slide/snap when closing!
+ * - Window 1 (compactContainer / compactDialog): ALWAYS stays at compact pill size (anchored to camera hole).
+ * - Window 2 (expandedContainer / expandedDialog): ALWAYS stays at fixed centered card width (View.INVISIBLE when closed).
+ * - On Android 12+ (API 31+), hosts both windows inside lightweight translucent floating Dialogs so Android's
+ *   official Window.setBackgroundBlurRadius() renders real-time SurfaceFlinger frosted-glass blur strictly clipped
+ *   to the rounded pill/card outline, with automatic seamless fallback to WindowManager.addView() on older Android or OEMs.
  */
 class OverlayWindowHost(
     private val serviceContext: Context,
@@ -85,12 +94,26 @@ class OverlayWindowHost(
 
     private var uiContext: Context? = null
     private var windowManager: WindowManager? = null
+    private var compactDialog: Dialog? = null
+    private var expandedDialog: Dialog? = null
     private var compactContainer: FrameLayout? = null
     private var compactParams: WindowManager.LayoutParams? = null
     private var expandedContainer: FrameLayout? = null
     private var expandedParams: WindowManager.LayoutParams? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var systemEventsMonitor: SystemEventsMonitor? = null
+
+    private val usesDialogBlurHost = mutableStateOf(false)
+    private val crossWindowBlurEnabled = mutableStateOf(false)
+    private var crossWindowBlurListener: Consumer<Boolean>? = null
+
+    private var lastCompactBlurActive = false
+    private var lastCompactBlurCornerPx = -1f
+    private var lastCompactBlurRadiusPx = -1
+
+    private var lastExpandedBlurActive = false
+    private var lastExpandedBlurCornerPx = -1f
+    private var lastExpandedBlurRadiusPx = -1
 
     private val audioManager by lazy { serviceContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     private val cameraManager by lazy { serviceContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager }
@@ -369,6 +392,23 @@ class OverlayWindowHost(
         val owner = OverlayLifecycleOwner().also { it.onCreate() }
         lifecycleOwner = owner
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            crossWindowBlurEnabled.value = runCatching { wm.isCrossWindowBlurEnabled }.getOrDefault(false)
+            val listener = Consumer<Boolean> { enabled ->
+                mainHandler.post {
+                    crossWindowBlurEnabled.value = enabled
+                    if (!enabled) {
+                        applyWindowBlur(compactDialog?.window, active = false, cornerRadiusPx = 0f, blurRadiusPx = 0, isCompact = true)
+                        applyWindowBlur(expandedDialog?.window, active = false, cornerRadiusPx = 0f, blurRadiusPx = 0, isCompact = false)
+                    }
+                }
+            }
+            crossWindowBlurListener = listener
+            runCatching { wm.addCrossWindowBlurEnabledListener(serviceContext.mainExecutor, listener) }
+        } else {
+            crossWindowBlurEnabled.value = false
+        }
+
         val isAppOverlay = (windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
 
         val cContainer = FrameLayout(visualCtx).apply {
@@ -385,7 +425,18 @@ class OverlayWindowHost(
                 FalconCompactOverlayRoot(
                     engine = engine,
                     isApplicationOverlayMode = isAppOverlay,
-                    isExpandedCovering = isExpandedSurfaceCovering.value
+                    isExpandedCovering = isExpandedSurfaceCovering.value,
+                    isCrossWindowBlurActive = usesDialogBlurHost.value && crossWindowBlurEnabled.value,
+                    useTightWindowBounds = usesDialogBlurHost.value,
+                    onWindowBlurSpecChanged = { active, cornerPx, blurPx ->
+                        applyWindowBlur(
+                            window = compactDialog?.window,
+                            active = active,
+                            cornerRadiusPx = cornerPx,
+                            blurRadiusPx = blurPx,
+                            isCompact = true
+                        )
+                    }
                 )
             }
         }
@@ -407,57 +458,23 @@ class OverlayWindowHost(
 
         val eContainer = object : FrameLayout(visualCtx) {
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-                val snap = engine.snapshot.value
-                if (ev.action == MotionEvent.ACTION_OUTSIDE &&
-                    snap.displayState == IslandDisplayState.EXPANDED &&
-                    !snap.isCalibrationPreview
-                ) {
-                    engine.collapse()
-                    return true
-                }
-                if (snap.displayState == IslandDisplayState.EXPANDED) {
-                    when (ev.actionMasked) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                            engine.setExpandedInteractionBusy(true)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                            engine.setExpandedInteractionBusy(false)
-                    }
-                }
+                if (handleExpandedTouchEvent(ev)) return true
                 return super.dispatchTouchEvent(ev)
             }
 
             override fun onTouchEvent(event: MotionEvent): Boolean {
-                val snap = engine.snapshot.value
-                if (event.action == MotionEvent.ACTION_OUTSIDE &&
-                    snap.displayState == IslandDisplayState.EXPANDED &&
-                    !snap.isCalibrationPreview
-                ) {
-                    engine.collapse()
-                    return true
-                }
+                if (handleExpandedOutsideTouch(event)) return true
                 return super.onTouchEvent(event)
             }
 
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    if (engine.snapshot.value.displayState == IslandDisplayState.EXPANDED) {
-                        engine.collapse()
-                        return true
-                    }
-                }
+                if (handleExpandedKeyEvent(event)) return true
                 return super.dispatchKeyEvent(event)
             }
 
             override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
                 super.onWindowFocusChanged(hasWindowFocus)
-                if (hasWindowFocus && pendingClipboardCapture) {
-                    val force = pendingClipboardForce
-                    pendingClipboardCapture = false
-                    pendingClipboardForce = false
-                    clipboardFocusTimeoutJob?.cancel()
-                    readClipboardNow(force = force)
-                    updateOverlayWindowParams(engine.snapshot.value, engine.settings.value)
-                }
+                handleExpandedFocusChanged(hasWindowFocus)
             }
         }.apply {
             visibility = View.INVISIBLE
@@ -474,6 +491,17 @@ class OverlayWindowHost(
                 FalconExpandedOverlayRoot(
                     engine = engine,
                     pocketRepository = pocketRepository,
+                    isCrossWindowBlurActive = usesDialogBlurHost.value && crossWindowBlurEnabled.value,
+                    useTightWindowBounds = usesDialogBlurHost.value,
+                    onWindowBlurSpecChanged = { active, cornerPx, blurPx ->
+                        applyWindowBlur(
+                            window = expandedDialog?.window,
+                            active = active,
+                            cornerRadiusPx = cornerPx,
+                            blurRadiusPx = blurPx,
+                            isCompact = false
+                        )
+                    },
                     onExpandedOpenVisible = {
                         closeHandoffTimeoutJob?.cancel()
                         closeHandoffTimeoutJob = null
@@ -483,6 +511,8 @@ class OverlayWindowHost(
                     },
                     onExpandedCloseStarted = {
                         isExpandedAnimatingClose = true
+                        // Drop window blur on Frame 0 of collapse so zero rectangular blur ghost lingers during morph!
+                        applyWindowBlur(expandedDialog?.window, active = false, cornerRadiusPx = 0f, blurRadiusPx = 0, isCompact = false)
                         // Watchdog guarantees dual-window handoff can NEVER deadlock if Compose cancels mid-close!
                         closeHandoffTimeoutJob?.cancel()
                         closeHandoffTimeoutJob = scope.launch {
@@ -552,6 +582,38 @@ class OverlayWindowHost(
         lastExpandedX = Int.MIN_VALUE
         lastExpandedY = Int.MIN_VALUE
 
+        lastCompactBlurActive = false
+        lastCompactBlurCornerPx = -1f
+        lastCompactBlurRadiusPx = -1
+        lastExpandedBlurActive = false
+        lastExpandedBlurCornerPx = -1f
+        lastExpandedBlurRadiusPx = -1
+
+        // On Android 12+ (API 31+), prefer hosting both windows inside lightweight translucent floating Dialogs
+        // so Android's official Window.setBackgroundBlurRadius() produces real-time frosted glass behind the notch!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val cDialog = tryAttachGlassDialog(visualCtx, cContainer, cParams, owner, isExpandedHost = false)
+            val eDialog = if (cDialog != null) {
+                tryAttachGlassDialog(visualCtx, eContainer, eParams, owner, isExpandedHost = true)
+            } else {
+                null
+            }
+            if (cDialog != null && eDialog != null) {
+                compactDialog = cDialog
+                expandedDialog = eDialog
+                compactParams = cDialog.window?.attributes ?: cParams
+                expandedParams = eDialog.window?.attributes ?: eParams
+                usesDialogBlurHost.value = true
+                return true
+            }
+            // Cleanly unwind partial Dialog setup before falling back to WindowManager.addView()
+            runCatching { cDialog?.dismiss() }
+            runCatching { eDialog?.dismiss() }
+            (cContainer.parent as? ViewGroup)?.removeView(cContainer)
+            (eContainer.parent as? ViewGroup)?.removeView(eContainer)
+        }
+
+        usesDialogBlurHost.value = false
         val addedCompact = runCatching {
             wm.addView(cContainer, cParams)
             true
@@ -567,6 +629,211 @@ class OverlayWindowHost(
             return false
         }
         return true
+    }
+
+    private fun handleExpandedTouchEvent(ev: MotionEvent): Boolean {
+        val snap = engine.snapshot.value
+        if (ev.action == MotionEvent.ACTION_OUTSIDE &&
+            snap.displayState == IslandDisplayState.EXPANDED &&
+            !snap.isCalibrationPreview
+        ) {
+            engine.collapse()
+            return true
+        }
+        if (snap.displayState == IslandDisplayState.EXPANDED) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                    engine.setExpandedInteractionBusy(true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    engine.setExpandedInteractionBusy(false)
+            }
+        }
+        return false
+    }
+
+    private fun handleExpandedOutsideTouch(event: MotionEvent): Boolean {
+        val snap = engine.snapshot.value
+        if (event.action == MotionEvent.ACTION_OUTSIDE &&
+            snap.displayState == IslandDisplayState.EXPANDED &&
+            !snap.isCalibrationPreview
+        ) {
+            engine.collapse()
+            return true
+        }
+        return false
+    }
+
+    private fun handleExpandedKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+            if (engine.snapshot.value.displayState == IslandDisplayState.EXPANDED) {
+                engine.collapse()
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun handleExpandedFocusChanged(hasWindowFocus: Boolean) {
+        if (hasWindowFocus && pendingClipboardCapture) {
+            val force = pendingClipboardForce
+            pendingClipboardCapture = false
+            pendingClipboardForce = false
+            clipboardFocusTimeoutJob?.cancel()
+            readClipboardNow(force = force)
+            updateOverlayWindowParams(engine.snapshot.value, engine.settings.value)
+        }
+    }
+
+    private fun tryAttachGlassDialog(
+        visualCtx: Context,
+        container: FrameLayout,
+        baseParams: WindowManager.LayoutParams,
+        owner: OverlayLifecycleOwner,
+        isExpandedHost: Boolean
+    ): Dialog? {
+        val dialog = object : Dialog(visualCtx, R.style.Theme_FalconNotchGlassOverlay) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (isExpandedHost && handleExpandedTouchEvent(ev)) return true
+                return super.dispatchTouchEvent(ev)
+            }
+
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                if (isExpandedHost && handleExpandedOutsideTouch(event)) return true
+                return super.onTouchEvent(event)
+            }
+
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (isExpandedHost && handleExpandedKeyEvent(event)) return true
+                return super.dispatchKeyEvent(event)
+            }
+
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                if (isExpandedHost) {
+                    handleExpandedFocusChanged(hasFocus)
+                }
+            }
+        }
+        return runCatching {
+            dialog.setCancelable(false)
+            dialog.setCanceledOnTouchOutside(false)
+            val win = dialog.window ?: return null
+            win.requestFeature(Window.FEATURE_NO_TITLE)
+            win.setType(windowType)
+            win.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            win.clearFlags(
+                WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                    WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            )
+            win.setDimAmount(0f)
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(win, false)
+            win.setContentView(
+                container,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            win.setLayout(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            val decor = win.decorView
+            decor.setPadding(0, 0, 0, 0)
+            decor.elevation = 0f
+            win.findViewById<View>(android.R.id.content)?.setPadding(0, 0, 0, 0)
+            decor.setViewTreeLifecycleOwner(owner)
+            decor.setViewTreeSavedStateRegistryOwner(owner)
+            decor.setViewTreeViewModelStoreOwner(owner)
+
+            val lp = win.attributes
+            lp.width = WindowManager.LayoutParams.WRAP_CONTENT
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+            lp.type = windowType
+            lp.flags = baseParams.flags
+            lp.format = PixelFormat.TRANSLUCENT
+            lp.gravity = baseParams.gravity
+            lp.x = baseParams.x
+            lp.y = baseParams.y
+            lp.dimAmount = 0f
+            lp.windowAnimations = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                lp.fitInsetsTypes = 0
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lp.layoutInDisplayCutoutMode = baseParams.layoutInDisplayCutoutMode
+            }
+            win.attributes = lp
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                win.setBackgroundBlurRadius(0)
+            }
+            dialog.show()
+            if (isExpandedHost) {
+                decor.visibility = View.INVISIBLE
+                container.visibility = View.INVISIBLE
+            }
+            dialog
+        }.onFailure {
+            runCatching { dialog.dismiss() }
+            (container.parent as? ViewGroup)?.removeView(container)
+        }.getOrNull()
+    }
+
+    private fun applyWindowBlur(
+        window: Window?,
+        active: Boolean,
+        cornerRadiusPx: Float,
+        blurRadiusPx: Int,
+        isCompact: Boolean
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || window == null) return
+        val applyBlock = {
+            val effectiveActive = active && crossWindowBlurEnabled.value && blurRadiusPx > 0
+            val effectiveRadius = if (effectiveActive) blurRadiusPx.coerceIn(0, 112) else 0
+            val effectiveCorner = if (effectiveActive) cornerRadiusPx.coerceAtLeast(0f) else 0f
+
+            val unchanged = if (isCompact) {
+                effectiveActive == lastCompactBlurActive &&
+                    effectiveRadius == lastCompactBlurRadiusPx &&
+                    abs(effectiveCorner - lastCompactBlurCornerPx) < 0.5f
+            } else {
+                effectiveActive == lastExpandedBlurActive &&
+                    effectiveRadius == lastExpandedBlurRadiusPx &&
+                    abs(effectiveCorner - lastExpandedBlurCornerPx) < 0.5f
+            }
+            if (!unchanged) {
+                if (isCompact) {
+                    lastCompactBlurActive = effectiveActive
+                    lastCompactBlurRadiusPx = effectiveRadius
+                    lastCompactBlurCornerPx = effectiveCorner
+                } else {
+                    lastExpandedBlurActive = effectiveActive
+                    lastExpandedBlurRadiusPx = effectiveRadius
+                    lastExpandedBlurCornerPx = effectiveCorner
+                }
+                runCatching {
+                    if (effectiveActive) {
+                        val outlineDrawable = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = effectiveCorner
+                            // Minimal non-zero alpha preserves the rounded outline for DecorView.updateBackgroundBlurCorners()
+                            // while letting Compose render the translucent frosted glass tint & satin micro-grain cleanly on top.
+                            setColor(AndroidColor.argb(2, 255, 255, 255))
+                        }
+                        window.setBackgroundDrawable(outlineDrawable)
+                        window.setBackgroundBlurRadius(effectiveRadius)
+                    } else {
+                        window.setBackgroundBlurRadius(0)
+                        window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+                    }
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyBlock()
+        } else {
+            mainHandler.post(applyBlock)
+        }
     }
 
     private fun createBaseWindowParams(flags: Int): WindowManager.LayoutParams {
@@ -590,23 +857,31 @@ class OverlayWindowHost(
     }
 
     private fun setCompactVisibility(vis: Int) {
-        val c = compactContainer ?: return
+        val targetView = compactDialog?.window?.decorView ?: compactContainer ?: return
         if (lastCompactVisibility != vis) {
-            c.visibility = vis
+            targetView.visibility = vis
+            compactContainer?.visibility = if (vis == View.GONE) View.GONE else View.VISIBLE
+            if (vis != View.VISIBLE) {
+                applyWindowBlur(compactDialog?.window, active = false, cornerRadiusPx = 0f, blurRadiusPx = 0, isCompact = true)
+            }
             lastCompactVisibility = vis
-            if (vis == View.VISIBLE && (c.width == 0 || c.height == 0)) {
-                c.requestLayout()
+            if (vis == View.VISIBLE && (targetView.width == 0 || targetView.height == 0)) {
+                targetView.requestLayout()
             }
         }
     }
 
     private fun setExpandedVisibility(vis: Int) {
-        val e = expandedContainer ?: return
+        val targetView = expandedDialog?.window?.decorView ?: expandedContainer ?: return
         if (lastExpandedVisibility != vis) {
-            e.visibility = vis
+            targetView.visibility = vis
+            expandedContainer?.visibility = if (vis == View.GONE) View.GONE else View.VISIBLE
+            if (vis != View.VISIBLE) {
+                applyWindowBlur(expandedDialog?.window, active = false, cornerRadiusPx = 0f, blurRadiusPx = 0, isCompact = false)
+            }
             lastExpandedVisibility = vis
-            if (vis == View.VISIBLE && (e.width == 0 || e.height == 0)) {
-                e.requestLayout()
+            if (vis == View.VISIBLE && (targetView.width == 0 || targetView.height == 0)) {
+                targetView.requestLayout()
             }
         }
     }
@@ -694,7 +969,8 @@ class OverlayWindowHost(
         val density = dm.density.coerceAtLeast(1f)
         val screenWdp = screenWidthPx.toFloat() / density
         val widthFrac = cfg.expandedWidthPercent.coerceIn(68, 100) / 100f
-        val expectedOuterWidthPx = dpToPx(((screenWdp - 24f) * widthFrac).coerceIn(210f, (screenWdp - 24f).coerceAtLeast(210f)) + 16f)
+        val expandedOuterPadDp = if (usesDialogBlurHost.value) 0f else 16f
+        val expectedOuterWidthPx = dpToPx(((screenWdp - 24f) * widthFrac).coerceIn(210f, (screenWdp - 24f).coerceAtLeast(210f)) + expandedOuterPadDp)
         val maxCenterShiftPx = ((screenWidthPx - expectedOuterWidthPx - dpToPx(8f)) / 2).coerceAtLeast(0)
         val expandedCenterX = ((cutoutCenterXPx - screenWidthPx / 2) + userOffsetXPx)
             .coerceIn(-maxCenterShiftPx, maxCenterShiftPx)
@@ -706,11 +982,17 @@ class OverlayWindowHost(
             eParams.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             eParams.x = expandedCenterX
             eParams.y = expandedTargetY
+            eParams.dimAmount = 0f
             eParams.windowAnimations = 0
             lastExpandedFlags = targetExpandedFlags
             lastExpandedX = expandedCenterX
             lastExpandedY = expandedTargetY
-            runCatching { wm.updateViewLayout(eContainer, eParams) }
+            val eWin = expandedDialog?.window
+            if (eWin != null) {
+                runCatching { eWin.attributes = eParams }
+            } else {
+                runCatching { wm.updateViewLayout(eContainer, eParams) }
+            }
         }
 
         val isShowingCompactNow = (snap.displayState != IslandDisplayState.HIDDEN && !isExpanded) || snap.isGestureScrubbing
@@ -739,11 +1021,6 @@ class OverlayWindowHost(
             }
         }
 
-        val willHaveCompactPill = snap.isCalibrationPreview ||
-            snap.primaryActivity != null ||
-            cfg.visibilityMode == VisibilityMode.ALWAYS_ON ||
-            snap.isGestureScrubbing
-
         val hasBellPendant = snap.hasUnseenNotifications &&
             snap.recentNotifications.isNotEmpty() &&
             cfg.enableNotifications &&
@@ -768,7 +1045,8 @@ class OverlayWindowHost(
 
         // When hidden and hosting ONLY the invisible camera touch zone, center pixel-exact on the physical camera lens!
         val isTouchZoneOnly = !isShowingCompactNow && !isHoldingRetract && touchZoneActive
-        val edgeToCamCenterPx = dpToPx(11f + cfg.cameraGapWidth * 0.5f)
+        val compactOuterPadX = if (usesDialogBlurHost.value) 0f else 6f
+        val edgeToCamCenterPx = dpToPx(compactOuterPadX + 5f + cfg.cameraGapWidth * 0.5f)
         val (targetCompactGravity, targetCompactX) = if (isTouchZoneOnly) {
             val xFromCenter = (cutoutCenterXPx - screenWidthPx / 2) + userOffsetXPx
             (Gravity.TOP or Gravity.CENTER_HORIZONTAL) to xFromCenter
@@ -799,17 +1077,49 @@ class OverlayWindowHost(
             cParams.gravity = targetCompactGravity
             cParams.x = targetCompactX
             cParams.y = targetCompactY
+            cParams.dimAmount = 0f
             cParams.windowAnimations = 0
             lastCompactGravity = targetCompactGravity
             lastCompactX = targetCompactX
             lastCompactY = targetCompactY
-            runCatching { wm.updateViewLayout(cContainer, cParams) }
+            val cWin = compactDialog?.window
+            if (cWin != null) {
+                runCatching { cWin.attributes = cParams }
+            } else {
+                runCatching { wm.updateViewLayout(cContainer, cParams) }
+            }
         }
     }
 
     private fun teardownOverlayWindows() {
-        compactContainer?.let { c -> runCatching { windowManager?.removeViewImmediate(c) } }
-        expandedContainer?.let { e -> runCatching { windowManager?.removeViewImmediate(e) } }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            crossWindowBlurListener?.let { listener ->
+                crossWindowBlurListener = null
+                runCatching { windowManager?.removeCrossWindowBlurEnabledListener(listener) }
+            }
+        }
+        val cDlg = compactDialog
+        val eDlg = expandedDialog
+        compactDialog = null
+        expandedDialog = null
+        if (cDlg != null) {
+            runCatching { cDlg.dismiss() }
+        } else {
+            compactContainer?.let { c -> runCatching { windowManager?.removeViewImmediate(c) } }
+        }
+        if (eDlg != null) {
+            runCatching { eDlg.dismiss() }
+        } else {
+            expandedContainer?.let { e -> runCatching { windowManager?.removeViewImmediate(e) } }
+        }
+        usesDialogBlurHost.value = false
+        crossWindowBlurEnabled.value = false
+        lastCompactBlurActive = false
+        lastCompactBlurCornerPx = -1f
+        lastCompactBlurRadiusPx = -1
+        lastExpandedBlurActive = false
+        lastExpandedBlurCornerPx = -1f
+        lastExpandedBlurRadiusPx = -1
         lifecycleOwner?.onDestroy()
         lifecycleOwner = null
         compactContainer = null

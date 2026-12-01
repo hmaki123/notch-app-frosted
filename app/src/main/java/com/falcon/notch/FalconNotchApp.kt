@@ -29,6 +29,7 @@ class FalconNotchApp : Application() {
         settingsRepository = SettingsRepository(this)
         appScope.launch {
             runCatching { settingsRepository.applyOneTimeCameraMorphMigrationIfNeeded() }
+            runCatching { settingsRepository.applyOneTimeFrostedGlassMigrationIfNeeded() }
         }
         pocketRepository = PocketRepository(this)
         stateEngine = IslandStateEngine(settingsRepository, appScope)

@@ -45,6 +45,7 @@ class SettingsRepository(private val context: Context) : SettingsStorage {
         val CAMERA_POSITION = stringPreferencesKey("camera_position")
         val CORNER_RADIUS_PERCENT = intPreferencesKey("corner_radius_percent")
         val GLASS_OPACITY = floatPreferencesKey("glass_opacity")
+        val FROST_BLUR_INTENSITY = floatPreferencesKey("frost_blur_intensity")
         val RIM_GLOW_INTENSITY = floatPreferencesKey("rim_glow_intensity")
         val GLASS_STYLE = stringPreferencesKey("glass_style")
         val CUSTOM_NOTCH_COLOR = longPreferencesKey("custom_notch_color")
@@ -136,6 +137,7 @@ class SettingsRepository(private val context: Context) : SettingsStorage {
         val ENABLE_SPLIT_ISLAND = booleanPreferencesKey("enable_split_island")
         val BANK_SAFE_MODE = booleanPreferencesKey("bank_safe_mode")
         val MIGRATED_CAMERA_MORPH_V2 = booleanPreferencesKey("migrated_camera_morph_v2")
+        val MIGRATED_FROSTED_GLASS_V3 = booleanPreferencesKey("migrated_frosted_glass_v3")
     }
 
     override val settingsFlow: Flow<NotchSettings> = context.settingsDataStore.data
@@ -150,6 +152,24 @@ class SettingsRepository(private val context: Context) : SettingsStorage {
                 prefs[Keys.CAMERA_POSITION] = CameraPosition.CENTER.name
                 prefs[Keys.INVISIBLE_TOUCH_ZONE] = true
                 prefs[Keys.MIGRATED_CAMERA_MORPH_V2] = true
+            }
+        }
+    }
+
+    suspend fun applyOneTimeFrostedGlassMigrationIfNeeded() {
+        context.settingsDataStore.edit { prefs ->
+            if (prefs[Keys.MIGRATED_FROSTED_GLASS_V3] != true) {
+                prefs[Keys.GLASS_STYLE] = GlassStyle.CRYSTAL_FROST.name
+                prefs[Keys.EXPANDED_CARD_STYLE] = ExpandedCardStyle.LIQUID_GLASS.name
+                prefs[Keys.GLASS_OPACITY] = 0.52f
+                prefs[Keys.FROST_BLUR_INTENSITY] = 0.78f
+                prefs[Keys.CUSTOM_NOTCH_COLOR] = 0xFF0E1522L
+                prefs[Keys.RIM_GLOW_INTENSITY] = 0.85f
+                if ((prefs[Keys.IDLE_OPACITY] ?: -1f) >= 0.90f) prefs[Keys.IDLE_OPACITY] = -1f
+                if ((prefs[Keys.NOTIF_OPACITY] ?: -1f) >= 0.90f) prefs[Keys.NOTIF_OPACITY] = -1f
+                if ((prefs[Keys.MUSIC_OPACITY] ?: -1f) >= 0.90f) prefs[Keys.MUSIC_OPACITY] = -1f
+                if ((prefs[Keys.EXPANDED_CARD_OPACITY] ?: -1f) >= 0.90f) prefs[Keys.EXPANDED_CARD_OPACITY] = -1f
+                prefs[Keys.MIGRATED_FROSTED_GLASS_V3] = true
             }
         }
     }
@@ -189,6 +209,7 @@ class SettingsRepository(private val context: Context) : SettingsStorage {
             cameraPosition = prefs[Keys.CAMERA_POSITION]?.let { runCatching { CameraPosition.valueOf(it) }.getOrNull() } ?: d.cameraPosition,
             cornerRadiusPercent = prefs[Keys.CORNER_RADIUS_PERCENT] ?: d.cornerRadiusPercent,
             glassOpacity = prefs[Keys.GLASS_OPACITY] ?: d.glassOpacity,
+            frostBlurIntensity = prefs[Keys.FROST_BLUR_INTENSITY] ?: d.frostBlurIntensity,
             rimGlowIntensity = prefs[Keys.RIM_GLOW_INTENSITY] ?: d.rimGlowIntensity,
             glassStyle = prefs[Keys.GLASS_STYLE]?.let { runCatching { GlassStyle.valueOf(it) }.getOrNull() } ?: d.glassStyle,
             customNotchColor = prefs[Keys.CUSTOM_NOTCH_COLOR] ?: d.customNotchColor,
@@ -303,6 +324,7 @@ class SettingsRepository(private val context: Context) : SettingsStorage {
         putIfChanged(Keys.CAMERA_POSITION, old.cameraPosition.name, next.cameraPosition.name)
         putIfChanged(Keys.CORNER_RADIUS_PERCENT, old.cornerRadiusPercent, next.cornerRadiusPercent)
         putIfChanged(Keys.GLASS_OPACITY, old.glassOpacity, next.glassOpacity)
+        putIfChanged(Keys.FROST_BLUR_INTENSITY, old.frostBlurIntensity, next.frostBlurIntensity)
         putIfChanged(Keys.RIM_GLOW_INTENSITY, old.rimGlowIntensity, next.rimGlowIntensity)
         putIfChanged(Keys.GLASS_STYLE, old.glassStyle.name, next.glassStyle.name)
         putIfChanged(Keys.CUSTOM_NOTCH_COLOR, old.customNotchColor, next.customNotchColor)

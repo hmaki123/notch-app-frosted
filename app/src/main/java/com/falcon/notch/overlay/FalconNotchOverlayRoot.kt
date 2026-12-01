@@ -117,12 +117,16 @@ private val VelvetCloseEasing = CubicBezierEasing(0.32f, 0.0f, 0.16f, 1.0f)
 fun FalconCompactOverlayRoot(
     engine: IslandStateEngine,
     isApplicationOverlayMode: Boolean = false,
-    isExpandedCovering: Boolean = false
+    isExpandedCovering: Boolean = false,
+    isCrossWindowBlurActive: Boolean = false,
+    useTightWindowBounds: Boolean = false,
+    onWindowBlurSpecChanged: (active: Boolean, cornerRadiusPx: Float, blurRadiusPx: Int) -> Unit = { _, _, _ -> }
 ) {
     val snapshot by engine.snapshot.collectAsState()
     val settings by engine.settings.collectAsState()
     val scope = rememberCoroutineScope()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val density = LocalDensity.current
 
     // Honor the user's chosen app language & layout direction seamlessly in the live notch!
     val strings = remember(settings.language) { com.falcon.notch.ui.i18n.stringsFor(settings.language) }
@@ -171,6 +175,7 @@ fun FalconCompactOverlayRoot(
         !isScrubVisible
 
     var keepVisibleMounted by remember { mutableStateOf(!isHidden) }
+    var isCompactRevealSettled by remember { mutableStateOf(!isHidden) }
     val showVisible = !isHidden || keepVisibleMounted
 
     LaunchedEffect(snapshot.primaryActivity, snapshot.backgroundMusic, showVisible) {
@@ -204,6 +209,7 @@ fun FalconCompactOverlayRoot(
     LaunchedEffect(isHidden, isExpanded, isExpandedCovering) {
         if (isExpanded || isExpandedCovering) {
             // While expanded window covers the screen, lock compact state silently so zero recoil occurs on return!
+            isCompactRevealSettled = false
             if (isHidden) {
                 revealAnim.snapTo(0f)
                 keepVisibleMounted = false
@@ -215,6 +221,7 @@ fun FalconCompactOverlayRoot(
             val emergingFromHidden = !keepVisibleMounted || revealAnim.value < 0.99f
             keepVisibleMounted = true
             if (emergingFromHidden) {
+                isCompactRevealSettled = false
                 // Start cleanly from the circular camera punch-hole silhouette with ZERO dead delay!
                 if (revealAnim.value <= 0.01f) {
                     revealAnim.snapTo(0.08f)
@@ -231,7 +238,9 @@ fun FalconCompactOverlayRoot(
                     )
                 )
             }
+            isCompactRevealSettled = true
         } else if (keepVisibleMounted) {
+            isCompactRevealSettled = false
             launch {
                 shimmerAnim.snapTo(1.35f)
                 shimmerAnim.animateTo(-0.35f, tween((compactCloseMs * 0.9f).toInt(), easing = FastOutSlowInEasing))
@@ -244,6 +253,8 @@ fun FalconCompactOverlayRoot(
                 )
             )
             keepVisibleMounted = false
+        } else {
+            isCompactRevealSettled = false
         }
     }
 
@@ -258,10 +269,53 @@ fun FalconCompactOverlayRoot(
         !snapshot.isCalibrationPreview &&
         !snapshot.isGamingModeActive
 
+    val activeForDisplay = if (isHidden) {
+        lastRenderedActivity
+    } else {
+        snapshot.primaryActivity ?: snapshot.backgroundMusic
+    }
+    val compactOpacity = resolveCompactPillOpacity(
+        settings = settings,
+        activeForDisplay = activeForDisplay,
+        isCalibrationPreview = snapshot.isCalibrationPreview,
+        calibrationPreviewMode = snapshot.calibrationPreviewMode
+    )
+    val effectiveCompactOpacity = if (snapshot.isGamingModeActive && !isScrubVisible && !snapshot.isCalibrationPreview) {
+        (compactOpacity * 0.76f).coerceAtLeast(0.25f)
+    } else {
+        compactOpacity
+    }
+    val compactHeightDp = computeCompactHeightDp(
+        settings = settings,
+        isGamingModeActive = snapshot.isGamingModeActive,
+        isScrubVisible = isScrubVisible,
+        isCalibrationPreview = snapshot.isCalibrationPreview
+    )
+    val compactCornerDp = ((compactHeightDp.value * settings.cornerRadiusPercent) / 100f).dp
+    val compactCanBlur = useTightWindowBounds &&
+        showVisible &&
+        !isHidden &&
+        !isExpanded &&
+        !isExpandedCovering &&
+        !isSplit &&
+        !showBellPendant &&
+        !snapshot.suppressOverlayForScreenshot &&
+        isCompactRevealSettled
+    val compactBlurPx = if (compactCanBlur) {
+        computeEffectiveBlurRadiusPx(settings.frostBlurIntensity, effectiveCompactOpacity, density.density)
+    } else {
+        0
+    }
+    val compactCornerPx = with(density) { compactCornerDp.toPx() }
+    LaunchedEffect(compactCanBlur, compactCornerPx, compactBlurPx, isCrossWindowBlurActive) {
+        onWindowBlurSpecChanged(compactCanBlur && compactBlurPx > 0, compactCornerPx, compactBlurPx)
+    }
+
     CompositionLocalProvider(
         LocalStrings provides strings,
         LocalLayoutDirection provides layoutDir,
-        LocalNotchMarqueeEnabled provides (!isHidden && !isExpanded && !isExpandedCovering)
+        LocalNotchMarqueeEnabled provides (!isHidden && !isExpanded && !isExpandedCovering),
+        LocalCrossWindowBlurActive provides (isCrossWindowBlurActive && compactCanBlur && compactBlurPx > 0)
     ) {
         // Precision camera-centered touch zone + optional Hanging Red Bell Pendant when main pill is hidden!
         if (!showVisible) {
@@ -305,12 +359,6 @@ fun FalconCompactOverlayRoot(
             return@CompositionLocalProvider
         }
 
-        val activeForDisplay = if (isHidden) {
-            lastRenderedActivity
-        } else {
-            snapshot.primaryActivity ?: snapshot.backgroundMusic
-        }
-
         val accentColor = resolveNotchAccent(
             activeForDisplay = activeForDisplay,
             settings = settings,
@@ -332,12 +380,6 @@ fun FalconCompactOverlayRoot(
             isCalibrationPreview = snapshot.isCalibrationPreview,
             calibrationPreviewMode = snapshot.calibrationPreviewMode
         )
-        val compactOpacity = resolveCompactPillOpacity(
-            settings = settings,
-            activeForDisplay = activeForDisplay,
-            isCalibrationPreview = snapshot.isCalibrationPreview,
-            calibrationPreviewMode = snapshot.calibrationPreviewMode
-        )
 
         val compactWidthDp = computeCompactWidthDp(
             settings = settings,
@@ -348,13 +390,6 @@ fun FalconCompactOverlayRoot(
             isScrubVisible = isScrubVisible,
             isGamingModeActive = snapshot.isGamingModeActive
         )
-        val compactHeightDp = computeCompactHeightDp(
-            settings = settings,
-            isGamingModeActive = snapshot.isGamingModeActive,
-            isScrubVisible = isScrubVisible,
-            isCalibrationPreview = snapshot.isCalibrationPreview
-        )
-        val compactCornerDp = ((compactHeightDp.value * settings.cornerRadiusPercent) / 100f).dp
         // Match the physical punch-hole lens circle so the pill expands/retracts cleanly from both sides into the lens!
         val cameraDropletDp = settings.cameraGapWidth.coerceIn(22f, compactHeightDp.value.coerceAtLeast(26f)).dp
 
@@ -382,6 +417,7 @@ fun FalconCompactOverlayRoot(
                         customNotchColorArgb = settings.customNotchColor,
                         customRimColorArgb = compactRimArgb,
                         glassOpacity = settings.glassOpacity,
+                        frostBlurIntensity = settings.frostBlurIntensity,
                         rimGlowIntensity = settings.rimGlowIntensity,
                         elevation = 8.dp
                     ) {
@@ -407,6 +443,16 @@ fun FalconCompactOverlayRoot(
                         splitBubbleBlock()
                     }
 
+                val pillShellMod = if (useTightWindowBounds) {
+                    Modifier
+                        .width(compactWidthDp)
+                        .height(compactHeightDp)
+                } else {
+                    Modifier
+                        .width(compactWidthDp + 12.dp)
+                        .height(compactHeightDp + 6.dp)
+                }
+
                 LiquidMorphContainer(
                     progressProvider = { revealAnim.value },
                     shimmerProvider = { shimmerAnim.value },
@@ -421,16 +467,12 @@ fun FalconCompactOverlayRoot(
                     glassStyle = settings.glassStyle,
                     customNotchColorArgb = compactBgArgb,
                     customRimColorArgb = compactRimArgb,
-                    glassOpacity = if (snapshot.isGamingModeActive && !isScrubVisible && !snapshot.isCalibrationPreview) {
-                        (compactOpacity * 0.76f).coerceAtLeast(0.58f)
-                    } else {
-                        compactOpacity
-                    },
+                    glassOpacity = effectiveCompactOpacity,
+                    frostBlurIntensity = settings.frostBlurIntensity,
                     rimGlowIntensity = settings.rimGlowIntensity,
                     fadeShellAtZero = true,
-                    modifier = Modifier
-                        .width(compactWidthDp + 12.dp)
-                        .height(compactHeightDp + 6.dp)
+                    useTightWindowBounds = useTightWindowBounds,
+                    modifier = pillShellMod
                         .unifiedNotchGestures(
                             settings = settings,
                             engine = engine,
@@ -522,7 +564,8 @@ fun FalconCompactOverlayRoot(
             }
 
             if (!isHidden && showBellPendant) {
-                val cameraEdgeCenterPad = (11f + settings.cameraGapWidth * 0.5f - 27f).coerceAtLeast(0f).dp
+                val outerPadX = if (useTightWindowBounds) 0f else 6f
+                val cameraEdgeCenterPad = (outerPadX + 5f + settings.cameraGapWidth * 0.5f - 27f).coerceAtLeast(0f).dp
                 val pendantAlignMod = when (settings.cameraPosition) {
                     CameraPosition.RIGHT -> Modifier
                         .align(Alignment.End)
@@ -697,6 +740,9 @@ private fun CameraBellPendant(
 fun FalconExpandedOverlayRoot(
     engine: IslandStateEngine,
     pocketRepository: PocketRepository,
+    isCrossWindowBlurActive: Boolean = false,
+    useTightWindowBounds: Boolean = false,
+    onWindowBlurSpecChanged: (active: Boolean, cornerRadiusPx: Float, blurRadiusPx: Int) -> Unit = { _, _, _ -> },
     onExpandedOpenVisible: () -> Unit,
     onExpandedCloseStarted: () -> Unit,
     onExpandedCloseFinished: (returningToCompact: Boolean) -> Unit
@@ -707,6 +753,7 @@ fun FalconExpandedOverlayRoot(
     val localConfig = LocalConfiguration.current
     val screenWidthDp = localConfig.screenWidthDp
     val screenHeightDp = localConfig.screenHeightDp
+    val density = LocalDensity.current
 
     // Honor the user's chosen app language & layout direction seamlessly in the live notch!
     val strings = remember(settings.language) { com.falcon.notch.ui.i18n.stringsFor(settings.language) }
@@ -714,6 +761,7 @@ fun FalconExpandedOverlayRoot(
 
     val isExpanded = snapshot.displayState == IslandDisplayState.EXPANDED && !snapshot.isGestureScrubbing
     var keepExpandedMounted by remember { mutableStateOf(isExpanded) }
+    var isExpandedRevealSettled by remember { mutableStateOf(isExpanded) }
     var openedFromHidden by remember { mutableStateOf(false) }
     var closingToHidden by remember { mutableStateOf(false) }
     var lastNonExpandedWasHidden by remember { mutableStateOf(snapshot.displayState == IslandDisplayState.HIDDEN) }
@@ -754,6 +802,7 @@ fun FalconExpandedOverlayRoot(
     LaunchedEffect(isExpanded) {
         if (isExpanded) {
             val wasAlreadyClosing = keepExpandedMounted && expandAnim.value > 0.02f
+            isExpandedRevealSettled = false
             if (!wasAlreadyClosing) {
                 openedFromHidden = currentOpenedFromHidden
                 closingToHidden = false
@@ -786,7 +835,9 @@ fun FalconExpandedOverlayRoot(
                     easing = BulletBloomEasing
                 )
             )
+            isExpandedRevealSettled = true
         } else if (keepExpandedMounted) {
+            isExpandedRevealSettled = false
             val liveSnap = engine.snapshot.value
             val returningToCompact = (liveSnap.displayState != IslandDisplayState.HIDDEN) || liveSnap.isGestureScrubbing
             closingToHidden = !returningToCompact
@@ -820,15 +871,18 @@ fun FalconExpandedOverlayRoot(
                     val stillReturning = (engine.snapshot.value.displayState != IslandDisplayState.HIDDEN) ||
                         engine.snapshot.value.isGestureScrubbing
                     onExpandedCloseFinished(stillReturning)
+                    isExpandedRevealSettled = false
                     keepExpandedMounted = false
                     closingToHidden = false
                 }
             }
+        } else {
+            isExpandedRevealSettled = false
         }
     }
 
     val widthFrac = settings.expandedWidthPercent.coerceIn(68, 100) / 100f
-    // Keep 8dp outer margin on each side + 16dp LiquidMorphContainer glow padding strictly inside screenWidthDp
+    // Keep 8dp outer margin on each side + optional LiquidMorphContainer glow padding strictly inside screenWidthDp
     // so ALL 4 rounded borders + glow halo stay 100% visible even at 100% width!
     val expandedWidthDp = ((screenWidthDp - 24) * widthFrac)
         .coerceIn(210f, (screenWidthDp - 24).coerceAtLeast(210).toFloat()).dp
@@ -837,11 +891,28 @@ fun FalconExpandedOverlayRoot(
     val expandedTopOffsetDp = maxOf(settings.offsetY, snapshot.cutoutBottomDp + 4f)
     val safeMaxCardH = (screenHeightDp - expandedTopOffsetDp - 24f).coerceAtLeast(260f)
     val expandedCornerDp = settings.expandedCornerRadius.coerceIn(10, 36).dp
+    val expandedOpacity = resolveExpandedCardOpacity(settings)
+
+    val expandedCanBlur = useTightWindowBounds &&
+        isExpanded &&
+        !closingToHidden &&
+        !snapshot.suppressOverlayForScreenshot &&
+        isExpandedRevealSettled
+    val expandedBlurPx = if (expandedCanBlur) {
+        computeEffectiveBlurRadiusPx(settings.frostBlurIntensity, expandedOpacity, density.density)
+    } else {
+        0
+    }
+    val expandedCornerPx = with(density) { expandedCornerDp.toPx() }
+    LaunchedEffect(expandedCanBlur, expandedCornerPx, expandedBlurPx, isCrossWindowBlurActive) {
+        onWindowBlurSpecChanged(expandedCanBlur && expandedBlurPx > 0, expandedCornerPx, expandedBlurPx)
+    }
 
     CompositionLocalProvider(
         LocalStrings provides strings,
         LocalLayoutDirection provides layoutDir,
-        LocalNotchMarqueeEnabled provides isExpanded
+        LocalNotchMarqueeEnabled provides isExpanded,
+        LocalCrossWindowBlurActive provides (isCrossWindowBlurActive && expandedCanBlur && expandedBlurPx > 0)
     ) {
         // Keep the full active card tree composed, measured, and bitmap-warm even while closed;
         // when unseen alerts bell is waiting, pre-warm NOTIFICATIONS panel & height so tapping bell blooms at 0ms!
@@ -878,7 +949,6 @@ fun FalconExpandedOverlayRoot(
         )
         val expandedBgArgb = resolveExpandedCardBgColor(settings)
         val expandedRimArgb = resolveExpandedCardRimColor(settings)
-        val expandedOpacity = resolveExpandedCardOpacity(settings)
 
         val compactWidthDp = computeCompactWidthDp(
             settings = settings,
@@ -913,6 +983,7 @@ fun FalconExpandedOverlayRoot(
         }
 
         val renderExpandProgress = if (isExpanded && !keepExpandedMounted) rocketStartFrac else expandAnim.value
+        val expandedContainerWidth = if (useTightWindowBounds) expandedWidthDp else expandedWidthDp + 16.dp
         LiquidMorphContainer(
             progressProvider = { renderExpandProgress },
             shimmerProvider = { shimmerAnim.value },
@@ -930,10 +1001,12 @@ fun FalconExpandedOverlayRoot(
             customNotchColorArgb = expandedBgArgb,
             customRimColorArgb = expandedRimArgb,
             glassOpacity = expandedOpacity,
+            frostBlurIntensity = settings.frostBlurIntensity,
             rimGlowIntensity = settings.rimGlowIntensity,
             fadeShellAtZero = morphFromOrToHidden,
+            useTightWindowBounds = useTightWindowBounds,
             modifier = Modifier
-                .width(expandedWidthDp + 16.dp)
+                .width(expandedContainerWidth)
                 .wrapContentHeight()
                 .heightIn(min = expandedMinH, max = expandedMaxH)
                 .expandedSwipeUpToCollapse(engine = engine)
@@ -945,9 +1018,8 @@ fun FalconExpandedOverlayRoot(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // Stay strictly inside LiquidMorphContainer's drawn/clipped boundary (padX=8dp, padY=6dp)
-                        // so no inner card text, borders, or bottom rows are ever sliced by the outer rim or halo margin.
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        // Stay strictly inside LiquidMorphContainer's drawn/clipped boundary when outer halo padding is used.
+                        .then(if (useTightWindowBounds) Modifier else Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
                         .graphicsLayer {
                             val e = renderExpandProgress.coerceIn(0f, 1f)
                             // Anchor scaling right at the camera punch-hole (top-center) so content pours straight out of the lens!

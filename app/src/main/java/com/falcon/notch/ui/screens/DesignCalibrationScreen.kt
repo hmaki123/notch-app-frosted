@@ -455,6 +455,16 @@ fun DesignCalibrationScreen(
                                 it.copy(
                                     glassStyle = GlassStyle.CRYSTAL_FROST,
                                     customRimColor = 0L,
+                                    glassOpacity = if (it.glassOpacity >= 0.85f) 0.52f else it.glassOpacity,
+                                    frostBlurIntensity = if (it.frostBlurIntensity < 0.25f) 0.78f else it.frostBlurIntensity,
+                                    expandedCardStyle = if (
+                                        it.expandedCardStyle == ExpandedCardStyle.EDITORIAL_MONO ||
+                                        it.expandedCardStyle == ExpandedCardStyle.MINIMAL_FLAT
+                                    ) {
+                                        ExpandedCardStyle.LIQUID_GLASS
+                                    } else {
+                                        it.expandedCardStyle
+                                    },
                                     rimGlowIntensity = if (it.rimGlowIntensity < 0.15f) 0.85f else it.rimGlowIntensity
                                 )
                             }
@@ -475,6 +485,17 @@ fun DesignCalibrationScreen(
                             }
                         }
                     }
+                    Spacer(Modifier.height(2.dp))
+                    CalibrationSlider(
+                        label = strings.frostBlurLabel,
+                        value = settings.frostBlurIntensity,
+                        valueText = "${(settings.frostBlurIntensity * 100f).roundToInt()}%",
+                        range = 0.0f..1.0f,
+                        onChange = { v ->
+                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.0f, 1.0f)
+                            onUpdateSettings { it.copy(frostBlurIntensity = snapped) }
+                        }
+                    )
                 }
             }
         }
@@ -703,27 +724,75 @@ fun DesignCalibrationScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .border(1.dp, p.borderSubtle, RoundedCornerShape(14.dp))
-                        .padding(vertical = 14.dp, horizontal = 8.dp),
+                        .border(1.dp, p.borderSubtle, RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    LiquidGlassContainer(
-                        modifier = Modifier.fillMaxWidth(widthFrac),
-                        shape = RoundedCornerShape(cardCorner),
-                        accentColor = cardAccent,
-                        glassStyle = settings.glassStyle,
-                        cardStyle = settings.expandedCardStyle,
-                        customNotchColorArgb = com.falcon.notch.overlay.resolveExpandedCardBgColor(settings),
-                        customRimColorArgb = com.falcon.notch.overlay.resolveExpandedCardRimColor(settings),
-                        glassOpacity = com.falcon.notch.overlay.resolveExpandedCardOpacity(settings),
-                        rimGlowIntensity = settings.rimGlowIntensity,
-                        elevation = 0.dp
-                    ) {
-                        ExpandedCardPreviewContent(
-                            settings = settings,
-                            isAr = isAr,
-                            previewKind = snapshot.calibrationCardSampleKind
+                    // Ambient multi-tone wallpaper backdrop so frosted glass translucency is clearly visible in-app
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF1E3A5F),
+                                    Color(0xFF312E81),
+                                    Color(0xFF0F766E)
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            )
                         )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xAA38BDF8), Color.Transparent),
+                                center = Offset(size.width * 0.22f, size.height * 0.30f),
+                                radius = size.minDimension * 0.78f
+                            ),
+                            radius = size.minDimension * 0.78f,
+                            center = Offset(size.width * 0.22f, size.height * 0.30f)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0x99F472B6), Color.Transparent),
+                                center = Offset(size.width * 0.78f, size.height * 0.68f),
+                                radius = size.minDimension * 0.75f
+                            ),
+                            radius = size.minDimension * 0.75f,
+                            center = Offset(size.width * 0.78f, size.height * 0.68f)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0x77FBBF24), Color.Transparent),
+                                center = Offset(size.width * 0.55f, size.height * 0.18f),
+                                radius = size.minDimension * 0.55f
+                            ),
+                            radius = size.minDimension * 0.55f,
+                            center = Offset(size.width * 0.55f, size.height * 0.18f)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp, horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LiquidGlassContainer(
+                            modifier = Modifier.fillMaxWidth(widthFrac),
+                            shape = RoundedCornerShape(cardCorner),
+                            accentColor = cardAccent,
+                            glassStyle = settings.glassStyle,
+                            cardStyle = settings.expandedCardStyle,
+                            customNotchColorArgb = com.falcon.notch.overlay.resolveExpandedCardBgColor(settings),
+                            customRimColorArgb = com.falcon.notch.overlay.resolveExpandedCardRimColor(settings),
+                            glassOpacity = com.falcon.notch.overlay.resolveExpandedCardOpacity(settings),
+                            frostBlurIntensity = settings.frostBlurIntensity,
+                            rimGlowIntensity = settings.rimGlowIntensity,
+                            elevation = 0.dp
+                        ) {
+                            ExpandedCardPreviewContent(
+                                settings = settings,
+                                isAr = isAr,
+                                previewKind = snapshot.calibrationCardSampleKind
+                            )
+                        }
                     }
                 }
 
@@ -944,10 +1013,21 @@ fun DesignCalibrationScreen(
                     label = strings.glassTransparency,
                     value = settings.glassOpacity,
                     valueText = "${(settings.glassOpacity * 100).roundToInt()}%",
-                    range = 0.35f..1.0f,
+                    range = 0.15f..1.0f,
                     onChange = { v ->
-                        val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.35f, 1.0f)
+                        val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.15f, 1.0f)
                         onUpdateSettings { it.copy(glassOpacity = snapped) }
+                    }
+                )
+
+                CalibrationSlider(
+                    label = strings.frostBlurLabel,
+                    value = settings.frostBlurIntensity,
+                    valueText = "${(settings.frostBlurIntensity * 100).roundToInt()}%",
+                    range = 0.0f..1.0f,
+                    onChange = { v ->
+                        val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.0f, 1.0f)
+                        onUpdateSettings { it.copy(frostBlurIntensity = snapped) }
                     }
                 )
 
@@ -1035,7 +1115,7 @@ private fun ModeColorStudioPanel(
         0 -> Triple(
             strings.modeTitlePill,
             listOf(
-                ColorFieldSpec("pill_bg", strings.modeColorBg, settings.customNotchColor, 0xFF000000L, 0xFF000000L) { c ->
+                ColorFieldSpec("pill_bg", strings.modeColorBg, settings.customNotchColor, 0xFF0E1522L, 0xFF0E1522L) { c ->
                     onUpdateSettings { it.copy(customNotchColor = c) }
                 },
                 ColorFieldSpec("pill_rim", strings.modeColorRim, settings.customRimColor, 0xFF38BDF8L, 0L) { c ->
@@ -1054,7 +1134,7 @@ private fun ModeColorStudioPanel(
                 }
             ),
             listOf(
-                OpacityFieldSpec(strings.modeOpacity, settings.idleOpacity, settings.glassOpacity, true, -1f, 0.35f) { v ->
+                OpacityFieldSpec(strings.modeOpacity, settings.idleOpacity, settings.glassOpacity, true, -1f, 0.15f) { v ->
                     onUpdateSettings { it.copy(idleOpacity = v) }
                 }
             )
@@ -1081,7 +1161,7 @@ private fun ModeColorStudioPanel(
                 }
             ),
             listOf(
-                OpacityFieldSpec(strings.modeOpacity, settings.notifOpacity, settings.glassOpacity, true, -1f, 0.35f) { v ->
+                OpacityFieldSpec(strings.modeOpacity, settings.notifOpacity, settings.glassOpacity, true, -1f, 0.15f) { v ->
                     onUpdateSettings { it.copy(notifOpacity = v) }
                 }
             )
@@ -1114,7 +1194,7 @@ private fun ModeColorStudioPanel(
                 OpacityFieldSpec(strings.modeWaveOpacity, settings.musicWaveOpacity, 1.0f, false, 1.0f, 0.20f) { v ->
                     onUpdateSettings { it.copy(musicWaveOpacity = v) }
                 },
-                OpacityFieldSpec(strings.modeOpacity, settings.musicOpacity, settings.glassOpacity, true, -1f, 0.35f) { v ->
+                OpacityFieldSpec(strings.modeOpacity, settings.musicOpacity, settings.glassOpacity, true, -1f, 0.15f) { v ->
                     onUpdateSettings { it.copy(musicOpacity = v) }
                 }
             )
@@ -1138,7 +1218,7 @@ private fun ModeColorStudioPanel(
                 }
             ),
             listOf(
-                OpacityFieldSpec(strings.modeOpacity, settings.expandedCardOpacity, settings.glassOpacity, true, -1f, 0.35f) { v ->
+                OpacityFieldSpec(strings.modeOpacity, settings.expandedCardOpacity, settings.glassOpacity, true, -1f, 0.15f) { v ->
                     onUpdateSettings { it.copy(expandedCardOpacity = v) }
                 }
             )

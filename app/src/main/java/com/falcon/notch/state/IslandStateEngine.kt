@@ -166,6 +166,7 @@ class IslandStateEngine(
                 cameraPosition = d.cameraPosition,
                 cornerRadiusPercent = d.cornerRadiusPercent,
                 glassOpacity = d.glassOpacity,
+                frostBlurIntensity = d.frostBlurIntensity,
                 rimGlowIntensity = d.rimGlowIntensity,
                 glassStyle = d.glassStyle,
                 customNotchColor = d.customNotchColor,

@@ -156,6 +156,7 @@ interface FalconStrings {
     val colorLightLabel: String
     val cornerRoundness: String
     val glassTransparency: String
+    val frostBlurLabel: String
     val rimGlow: String
     val hapticsToggle: String
     val resetCalibration: String
@@ -477,7 +478,7 @@ object ArabicStrings : FalconStrings {
     override val glassStyleLabel: String = "ستايل الزجاج (Liquid Glass)"
     override val styleDynamic: String = "ذكي متلون"
     override val styleObsidian: String = "أسود أوبسيديان"
-    override val styleCrystal: String = "كريستال صقيعي"
+    override val styleCrystal: String = "زجاج ملغوش"
     override val styleAurora: String = "نيون أورورا"
     override val calibrationSection: String = "معايرة مكان وحجم النوتش"
     override val calibrationHint: String = "حرّك السلايدرز وهتشوف دائرة الكاميرا الزرقاء فوق لايف عشان تظبط النوتش بالملي على موبايلك"
@@ -503,6 +504,7 @@ object ArabicStrings : FalconStrings {
     override val colorLightLabel: String = "السطوع (أسود ← فاتح)"
     override val cornerRoundness: String = "استدارة الحواف"
     override val glassTransparency: String = "كثافة الزجاج"
+    override val frostBlurLabel: String = "قوة الغبش الزجاجي"
     override val rimGlow: String = "لمعان الحواف الزجاجية"
     override val hapticsToggle: String = "اهتزاز لمس خفيف (Haptics)"
     override val resetCalibration: String = "إعادة الضبط الافتراضي"
@@ -818,7 +820,7 @@ object EnglishStrings : FalconStrings {
     override val glassStyleLabel: String = "Liquid Glass Style"
     override val styleDynamic: String = "Dynamic Auto"
     override val styleObsidian: String = "Obsidian Dark"
-    override val styleCrystal: String = "Crystal Frost"
+    override val styleCrystal: String = "Frosted Glass"
     override val styleAurora: String = "Aurora Neon"
     override val calibrationSection: String = "Live Position & Size Calibration"
     override val calibrationHint: String = "Drag sliders while watching the live cyan camera ring at the top to align pixel-perfect on your screen"
@@ -844,6 +846,7 @@ object EnglishStrings : FalconStrings {
     override val colorLightLabel: String = "Brightness (Black -> Light)"
     override val cornerRoundness: String = "Corner Roundness"
     override val glassTransparency: String = "Glass Opacity"
+    override val frostBlurLabel: String = "Frosted Glass Blur"
     override val rimGlow: String = "Liquid Rim Glow"
     override val hapticsToggle: String = "Subtle Haptic Feedback"
     override val resetCalibration: String = "Reset Calibration"

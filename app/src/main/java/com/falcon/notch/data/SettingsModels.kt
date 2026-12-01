@@ -126,10 +126,11 @@ data class NotchSettings(
     val cameraGapWidth: Float = 34f,
     val cameraPosition: CameraPosition = CameraPosition.CENTER,
     val cornerRadiusPercent: Int = 50,
-    val glassOpacity: Float = 1.0f,
+    val glassOpacity: Float = 0.52f,
+    val frostBlurIntensity: Float = 0.78f,
     val rimGlowIntensity: Float = 0.85f,
-    val glassStyle: GlassStyle = GlassStyle.OBSIDIAN_DARK,
-    val customNotchColor: Long = 0xFF000000L,
+    val glassStyle: GlassStyle = GlassStyle.CRYSTAL_FROST,
+    val customNotchColor: Long = 0xFF0E1522L,
     val customRimColor: Long = 0L,
 
     // Per-Mode Color, Rim, Shape, Size, Offset & Opacity Overrides (0L / <0f = follow base/auto)
@@ -182,7 +183,7 @@ data class NotchSettings(
     val cameraTouchHeightDp: Float = 42f,
 
     // Expanded Card Customization (Size, Height, Style & Inner Elements)
-    val expandedCardStyle: ExpandedCardStyle = ExpandedCardStyle.EDITORIAL_MONO,
+    val expandedCardStyle: ExpandedCardStyle = ExpandedCardStyle.LIQUID_GLASS,
     val expandedWidthPercent: Int = 92,
     val expandedHeightScale: Float = 1.0f,
     val expandedMinHeightDp: Float = 114f,

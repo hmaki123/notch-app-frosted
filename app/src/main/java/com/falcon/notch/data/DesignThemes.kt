@@ -11,11 +11,12 @@ data class DesignThemeSpec(
     val nameAr: String,
     val nameEn: String,
     val isBuiltIn: Boolean = false,
-    val glassStyle: GlassStyle = GlassStyle.OBSIDIAN_DARK,
-    val expandedCardStyle: ExpandedCardStyle = ExpandedCardStyle.EDITORIAL_MONO,
-    val customNotchColor: Long = 0xFF000000L,
+    val glassStyle: GlassStyle = GlassStyle.CRYSTAL_FROST,
+    val expandedCardStyle: ExpandedCardStyle = ExpandedCardStyle.LIQUID_GLASS,
+    val customNotchColor: Long = 0xFF0E1522L,
     val customRimColor: Long = 0L,
-    val glassOpacity: Float = 1.0f,
+    val glassOpacity: Float = 0.52f,
+    val frostBlurIntensity: Float = 0.78f,
     val rimGlowIntensity: Float = 0.85f,
     val cornerRadiusPercent: Int = 50,
     val expandedCornerRadius: Int = 24,
@@ -59,7 +60,7 @@ data class DesignThemeSpec(
 ) {
     fun previewDots(): Triple<Long, Long, Long> {
         val bg = customNotchColor
-        val rim = if (customRimColor != 0L) customRimColor else if (notifAccentColor != 0L) notifAccentColor else 0xFF38BDF8L
+        val rim = if (customRimColor != 0L) customRimColor else if (notifAccentColor != 0L) notifAccentColor else 0xFFBAE6FDL
         val wave = if (musicWaveColor != 0L) musicWaveColor else 0xFFFF3B30L
         return Triple(bg, rim, wave)
     }
@@ -70,6 +71,7 @@ data class DesignThemeSpec(
         customNotchColor = customNotchColor,
         customRimColor = customRimColor,
         glassOpacity = glassOpacity,
+        frostBlurIntensity = frostBlurIntensity,
         rimGlowIntensity = rimGlowIntensity,
         cornerRadiusPercent = cornerRadiusPercent,
         expandedCornerRadius = expandedCornerRadius,
@@ -123,6 +125,7 @@ data class DesignThemeSpec(
         num("customNotchColor", customNotchColor)
         num("customRimColor", customRimColor)
         num("glassOpacity", glassOpacity)
+        num("frostBlurIntensity", frostBlurIntensity)
         num("rimGlowIntensity", rimGlowIntensity)
         num("cornerRadiusPercent", cornerRadiusPercent)
         num("expandedCornerRadius", expandedCornerRadius)
@@ -181,6 +184,7 @@ data class DesignThemeSpec(
             customNotchColor = settings.customNotchColor,
             customRimColor = settings.customRimColor,
             glassOpacity = settings.glassOpacity,
+            frostBlurIntensity = settings.frostBlurIntensity,
             rimGlowIntensity = settings.rimGlowIntensity,
             cornerRadiusPercent = settings.cornerRadiusPercent,
             expandedCornerRadius = settings.expandedCornerRadius,
@@ -336,11 +340,12 @@ data class DesignThemeSpec(
                         nameAr = name,
                         nameEn = name,
                         isBuiltIn = false,
-                        glassStyle = enumOrDefault(m["glassStyle"], GlassStyle.OBSIDIAN_DARK),
-                        expandedCardStyle = enumOrDefault(m["expandedCardStyle"], ExpandedCardStyle.EDITORIAL_MONO),
-                        customNotchColor = lng("customNotchColor", 0xFF000000L),
+                        glassStyle = enumOrDefault(m["glassStyle"], GlassStyle.CRYSTAL_FROST),
+                        expandedCardStyle = enumOrDefault(m["expandedCardStyle"], ExpandedCardStyle.LIQUID_GLASS),
+                        customNotchColor = lng("customNotchColor", 0xFF0E1522L),
                         customRimColor = lng("customRimColor", 0L),
-                        glassOpacity = flt("glassOpacity", 1.0f),
+                        glassOpacity = flt("glassOpacity", 0.52f),
+                        frostBlurIntensity = flt("frostBlurIntensity", 0.78f),
                         rimGlowIntensity = flt("rimGlowIntensity", 0.85f),
                         cornerRadiusPercent = intV("cornerRadiusPercent", 50),
                         expandedCornerRadius = intV("expandedCornerRadius", 24),
@@ -391,6 +396,47 @@ data class DesignThemeSpec(
 
         val BUILT_IN_TEMPLATES: List<DesignThemeSpec> = listOf(
             DesignThemeSpec(
+                id = "tpl_frosted_glass",
+                nameAr = "إزاز ملغوش",
+                nameEn = "Frosted Glass",
+                isBuiltIn = true,
+                glassStyle = GlassStyle.CRYSTAL_FROST,
+                expandedCardStyle = ExpandedCardStyle.LIQUID_GLASS,
+                customNotchColor = 0xFF0E1522L,
+                customRimColor = 0L,
+                glassOpacity = 0.52f,
+                frostBlurIntensity = 0.78f,
+                rimGlowIntensity = 0.85f,
+                musicWaveColor = 0xFFFF3B30L,
+                musicWaveStyle = MusicWaveStyle.CLASSIC_BARS,
+                musicIconFrameStyle = IconFrameStyle.FRAMELESS,
+                alertIconStyle = AlertIconStyle.BELL_FILLED,
+                notifIconFrameStyle = IconFrameStyle.CIRCLE
+            ),
+            DesignThemeSpec(
+                id = "tpl_crystal_day",
+                nameAr = "كريستال ثلجي",
+                nameEn = "Crystal Frost",
+                isBuiltIn = true,
+                glassStyle = GlassStyle.CRYSTAL_FROST,
+                expandedCardStyle = ExpandedCardStyle.LIQUID_GLASS,
+                customNotchColor = 0xFFEFF6FFL,
+                customRimColor = 0xFF7DD3FCL,
+                glassOpacity = 0.54f,
+                frostBlurIntensity = 0.84f,
+                rimGlowIntensity = 0.85f,
+                idleAccentColor = 0xFF0284C7L,
+                notifAccentColor = 0xFF2563EBL,
+                musicAccentColor = 0xFF0284C7L,
+                musicWaveColor = 0xFFEF4444L,
+                musicWaveStyle = MusicWaveStyle.FLOATING_DOTS,
+                musicIconFrameStyle = IconFrameStyle.FRAMELESS,
+                alertIconStyle = AlertIconStyle.CHAT_BUBBLE,
+                notifIconFrameStyle = IconFrameStyle.SQUIRCLE,
+                expandedCardBgColor = 0xFFEFF6FFL,
+                expandedCardRimColor = 0xFF7DD3FCL
+            ),
+            DesignThemeSpec(
                 id = "tpl_obsidian",
                 nameAr = "أوبسيديان كلاسيك",
                 nameEn = "Obsidian Pro",
@@ -399,6 +445,8 @@ data class DesignThemeSpec(
                 expandedCardStyle = ExpandedCardStyle.EDITORIAL_MONO,
                 customNotchColor = 0xFF000000L,
                 customRimColor = 0x33FFFFFFL,
+                glassOpacity = 1.0f,
+                frostBlurIntensity = 0.0f,
                 rimGlowIntensity = 0.70f,
                 musicWaveColor = 0xFFFF3B30L,
                 musicWaveStyle = MusicWaveStyle.CLASSIC_BARS,
@@ -411,10 +459,12 @@ data class DesignThemeSpec(
                 nameAr = "نبض قرمزي",
                 nameEn = "Crimson Beat",
                 isBuiltIn = true,
-                glassStyle = GlassStyle.OBSIDIAN_DARK,
+                glassStyle = GlassStyle.CRYSTAL_FROST,
                 expandedCardStyle = ExpandedCardStyle.LIQUID_GLASS,
-                customNotchColor = 0xFF09050AL,
+                customNotchColor = 0xFF14080FL,
                 customRimColor = 0xFFFF3B30L,
+                glassOpacity = 0.58f,
+                frostBlurIntensity = 0.72f,
                 rimGlowIntensity = 0.90f,
                 idleAccentColor = 0xFFFF3B30L,
                 notifAccentColor = 0xFFFF453AL,
@@ -437,7 +487,8 @@ data class DesignThemeSpec(
                 expandedCardStyle = ExpandedCardStyle.NEON_STUDIO,
                 customNotchColor = 0xFF0B1120L,
                 customRimColor = 0xFF38BDF8L,
-                glassOpacity = 0.92f,
+                glassOpacity = 0.62f,
+                frostBlurIntensity = 0.72f,
                 rimGlowIntensity = 0.95f,
                 idleAccentColor = 0xFF38BDF8L,
                 idleIndicatorStyle = IdleIndicatorStyle.RING_HOLLOW,
@@ -452,28 +503,6 @@ data class DesignThemeSpec(
                 expandedIconFrameStyle = IconFrameStyle.SQUIRCLE
             ),
             DesignThemeSpec(
-                id = "tpl_crystal_day",
-                nameAr = "كريستال ناصع",
-                nameEn = "Crystal Frost",
-                isBuiltIn = true,
-                glassStyle = GlassStyle.CRYSTAL_FROST,
-                expandedCardStyle = ExpandedCardStyle.MINIMAL_FLAT,
-                customNotchColor = 0xFFF8FAFCL,
-                customRimColor = 0xFF0284C7L,
-                glassOpacity = 0.90f,
-                rimGlowIntensity = 0.80f,
-                idleAccentColor = 0xFF0284C7L,
-                notifAccentColor = 0xFF2563EBL,
-                musicAccentColor = 0xFF0284C7L,
-                musicWaveColor = 0xFFEF4444L,
-                musicWaveStyle = MusicWaveStyle.FLOATING_DOTS,
-                musicIconFrameStyle = IconFrameStyle.FRAMELESS,
-                alertIconStyle = AlertIconStyle.CHAT_BUBBLE,
-                notifIconFrameStyle = IconFrameStyle.SQUIRCLE,
-                expandedCardBgColor = 0xFFF8FAFCL,
-                expandedCardRimColor = 0xFF0284C7L
-            ),
-            DesignThemeSpec(
                 id = "tpl_stealth_gold",
                 nameAr = "ذهبي فخم",
                 nameEn = "Noir Gold",
@@ -482,6 +511,8 @@ data class DesignThemeSpec(
                 expandedCardStyle = ExpandedCardStyle.EDITORIAL_MONO,
                 customNotchColor = 0xFF070709L,
                 customRimColor = 0xFFFBBF24L,
+                glassOpacity = 0.74f,
+                frostBlurIntensity = 0.55f,
                 rimGlowIntensity = 0.85f,
                 idleAccentColor = 0xFFFBBF24L,
                 idleIndicatorStyle = IdleIndicatorStyle.STAR_SPARK,
